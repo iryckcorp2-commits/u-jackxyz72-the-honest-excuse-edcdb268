@@ -1,0 +1,90 @@
+name: make.fun submit
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  submit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Download and verify the official kit
+        run: |
+          curl -fsSL -o kit.tar.gz https://make.fun/c/u-jackxyz72-the-honest-excuse-edcdb268/kit
+          echo "d5aaa878e46d80a203dead855043dbfb4ffff672924b545d27998ef52504b89f  kit.tar.gz" | sha256sum -c -
+          mkdir -p kit
+          tar xzf kit.tar.gz -C kit --strip-components=1
+
+      - name: Write wallet keypair
+        env:
+          MAKEFUN_WALLET_JSON: ${{ secrets.MAKEFUN_WALLET_JSON }}
+        run: |
+          printf '%s' "$MAKEFUN_WALLET_JSON" > wallet.json
+          chmod 600 wallet.json
+
+      - name: Gate check the entry
+        run: |
+          python3 main.py
+          python3 - <<'PY'
+          from pathlib import Path
+          text = Path("output/entry.txt").read_text(encoding="utf-8").strip()
+          assert 1 <= len(text) <= 280, len(text)
+          assert "\n" not in text
+          print(f"gate ok: {len(text)} characters, one line")
+          PY
+
+      - name: Bundle transcripts
+        run: |
+          node kit/cli/makefun.mjs bundle \
+            --repo . \
+            --out transcripts.tar.gz \
+            --session .makefun/session.jsonl \
+            --session .makefun/session-workflow.jsonl \
+            --parent-session .makefun/parent-session.jsonl \
+            --no-discover \
+            --system-prompt .makefun/system-prompt.md \
+            --harness muse \
+            --provider ipnext \
+            --model ipnext/p5.1-v5 \
+            --effort default \
+            --mcp none \
+            --instructions none \
+            --prompt-file .makefun/prompt.txt \
+            --prompt-origin handed-off \
+            --prompt-via telegram \
+            --muse-usage .makefun/muse-usage.jsonl
+
+      - name: Check the entry
+        run: |
+          node kit/cli/makefun.mjs check \
+            --kit kit \
+            --repo . \
+            --commit "$GITHUB_SHA" \
+            --transcripts transcripts.tar.gz
+
+      - name: Submit the entry
+        env:
+          MAKEFUN_API_KEY: ${{ secrets.MAKEFUN_API_KEY }}
+        run: |
+          node kit/cli/makefun.mjs submit \
+            --competition u-jackxyz72-the-honest-excuse-edcdb268 \
+            --repo-url "https://github.com/${{ github.repository }}" \
+            --commit "$GITHUB_SHA" \
+            --title "The Honest Excuse" \
+            --bundle transcripts.tar.gz \
+            --keypair wallet.json \
+            --api-key "$MAKEFUN_API_KEY" \
+            --kit kit \
+            --json
